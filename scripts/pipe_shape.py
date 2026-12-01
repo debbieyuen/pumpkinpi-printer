@@ -252,10 +252,16 @@ def main() -> None:
             # moves it. Check it is exactly where the last run left it; a restart or a move from the screen
             # would otherwise send the head into the frame (that was the loud crash).
             left = (spot.get("left_x"), spot.get("left_y"), spot.get("left_z"))
+            if None not in left and max(abs(cx), abs(cy), abs(cz)) < 1e-6 and max(map(abs, left)) > 1e-6:
+                # Just turned on: it reports 0,0,0 wherever the head is. Switched off, the head stays where the
+                # last run left it (unless pushed by hand), so tell the printer that's where it is.
+                p.send(f"G92 X{left[0]:.3f} Y{left[1]:.3f} Z{left[2]:.3f}")
+                cx, cy, cz = left
+                print("Printer was turned off and on: picking up from where the last run left the head.")
             if None not in left and max(abs(cx - left[0]), abs(cy - left[1]), abs(cz - left[2])) > 0.05:
                 print(f"\nNOT piping: the printer says X{cx:g} Y{cy:g} Z{cz:g}, but the last run left it at "
-                      f"X{left[0]:g} Y{left[1]:g} Z{left[2]:g}. It was restarted or moved, so it doesn't know where "
-                      f"Z {spot['pipe_z']:g} is any more.\nFix once: with the printer's screen put the tip at the "
+                      f"X{left[0]:g} Y{left[1]:g} Z{left[2]:g}. It was moved (screen or hand), so it doesn't know "
+                      f"where Z {spot['pipe_z']:g} is any more.\nFix once: with the printer's screen put the tip at the "
                       "piping height over the spot, then run:  pipe_shape.py --save-here")
                 return
             x, y, z = spot["x"], spot["y"], spot["pipe_z"]
