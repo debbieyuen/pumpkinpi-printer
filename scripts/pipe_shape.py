@@ -156,9 +156,9 @@ def main() -> None:
                     help="pusher motor turns per second while drawing (default 1). Sets how much comes out.")
     ap.add_argument("--flow", type=float,
                     help="instead of --turns: multiply the topping's own amount per mm (1 = 60 mL syringe)")
-    ap.add_argument("--precharge", type=float, default=1.0,
-                    help="motor turns pushed at the start point before the first line, to take up the slack "
-                         "(coupler spider, air, plunger seal) so chocolate is already flowing (default 1)")
+    ap.add_argument("--precharge", type=float, default=2.0,
+                    help="seconds the pusher runs (at --turns speed) at the start point before the head moves, "
+                         "so chocolate is already flowing when drawing starts (default 2)")
     ap.add_argument("--prime", action="store_true",
                     help="before piping, push a quarter turn per Enter until it drips (new syringe, air in it)")
     ap.add_argument("--practice", action="store_true", help="trace the shape 15 mm up in the air only, no piping")
@@ -182,8 +182,8 @@ def main() -> None:
         sys.exit("--flow must be 0.1 to 60")
     if not 0.05 <= args.turns <= 3:
         sys.exit("--turns must be 0.05 to 3 turns per second")
-    if not 0 <= args.precharge <= 5:
-        sys.exit("--precharge must be 0 to 5 turns")
+    if not 0 <= args.precharge <= 10:
+        sys.exit("--precharge must be 0 to 10 seconds")
     assert args.shape in SHAPES
 
     m0 = Machine.load(topping=args.topping)
@@ -194,7 +194,7 @@ def main() -> None:
     strokes = shape_strokes(args.shape, args.size)
     turns_s = mm_s * m0.e_per_mm / e_turn
     print(f"{args.size:g} mm {args.shape} in {args.topping}: drawing at {mm_s:.1f} mm/s, "
-          f"pusher about {turns_s:.2f} turn/s ({turns_s * 2:.2f} mm/s), {args.precharge:g} turn precharge.")
+          f"pusher about {turns_s:.2f} turn/s ({turns_s * 2:.2f} mm/s), pushing {args.precharge:g} s before moving.")
 
     if args.dry:
         m = at_spot(m0, 0.0, 0.0, 0.0, args.size)
@@ -262,9 +262,11 @@ def main() -> None:
             return
         # Close the gap between pusher and plunger left by whatever ran last (this script's pull-back, or
         # push.py's back-off), folded into the first push so the first line isn't empty.
-        take = m.push_sign * (read_gap(m.retract) + args.precharge * e_per_turn)
+        # At the start point, tip down: close the gap left by the last run, then run the pusher at drawing
+        # speed for --precharge seconds so chocolate is flowing before the head moves.
+        take = m.push_sign * (read_gap(m.retract) + args.precharge * args.turns * e_per_turn)
         i = next(i for i, ln in enumerate(real) if ln.startswith("G1 E"))
-        real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F120"
+        real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F{args.turns * e_per_turn * 60 / (args.speed / 100):.0f}"   # M220 scales F
         run(p, real, "Piping")
         write_gap(m.retract)          # every shape ends with one pull-back
         print("Done.")
