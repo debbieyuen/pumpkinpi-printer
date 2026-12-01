@@ -46,6 +46,9 @@ JOG = {  # key: (Z mm, what it does)
 SPOT_FILE = Path(__file__).resolve().parents[1] / "pipe_spot.json"   # git-ignored: this printer's last spot
 
 
+DEFAULT_SPOT = {"x": 56.0, "y": 116.0, "pipe_z": 0.0}   # syringe over the bed middle, piping at Z 0
+
+
 def load_spot() -> dict:
     """{"x", "y", "pipe_z"}: where the syringe tip pipes. Older files (other keys) are ignored."""
     try:
@@ -207,39 +210,26 @@ def main() -> None:
     p = Printer(port=args.port or find_port())
     print(f"Connected on {p.port}")
     m = m0
+    record = False                   # save where the head ends up, only once we know where it is
     try:
         for cmd in FROSTING_SETUP:
             p.send(cmd)
         p.food_mode = True          # from here on homing/probing/heating is refused
         p.send("M83")
         p.send(f"M220 S{args.speed:g}")   # FROSTING_SETUP slows everything to 15 %; this sets the real speed
-        spot = load_spot()
+        spot = load_spot() or dict(DEFAULT_SPOT)
         cx, cy, cz = position(p)
-        if args.save_here and max(abs(cx), abs(cy), abs(cz)) < 1e-6:
-            print("The printer reports 0,0,0 (just turned on), so that's not a real position. Run with --center.")
-            return
         if args.save_here:
+            if max(abs(cx), abs(cy), abs(cz)) < 1e-6:
+                print("The printer reports 0,0,0 (just turned on), so that's not a real position. Move the tip "
+                      "with the printer's screen first.")
+                return
             save_spot({"x": cx, "y": cy, "pipe_z": cz, "left_x": cx, "left_y": cy, "left_z": cz})
             print(f"Saved: pipe at X{cx:g} Y{cy:g}, tip height Z{cz:g}.")
             return
-        # Nothing is homed, so the saved spot is only good if the printer is exactly where the last run left
-        # it. A restart (it reports 0,0,0 or some other start value), a move from the printer's screen, or a
-        # crash that skipped steps all break that, and driving to the saved X/Y then rams the frame. So the
-        # position has to match where the last run left the head, or X/Y get homed again.
-        left = (spot.get("left_x"), spot.get("left_y"), spot.get("left_z")) if spot else (None,) * 3
-        fresh = None in left or max(abs(cx - left[0]), abs(cy - left[1]), abs(cz - left[2])) > 0.05
-        if spot and fresh and not args.center:
-            print(f"\nThe printer says it is at X{cx:g} Y{cy:g} Z{cz:g}, not where the last run left it. It was "
-                  "restarted or moved, so the saved spot can't be trusted. Homing X/Y and setting it again.")
         esteps = number(p.send("M92"), r"E\s*(\d+(?:\.\d+)?)") or 424.9
         e_per_turn = MICROSTEPS_PER_REV / esteps
-        use_saved = bool(spot) and not fresh and not args.center
-        if use_saved:
-            x, y, z = spot["x"], spot["y"], spot["pipe_z"]
-            print(f"\nGoing to the saved spot: X{x:g} Y{y:g}, piping at Z{z:g} (no homing).")
-            go(p, f"G0 Z{max(cz, z + m0.lift + 10):.2f} F600")     # up first, never drag across the work
-            go(p, f"G0 X{x:.2f} Y{y:.2f} F3000")
-        else:
+        if args.center:
             print("\nLifting 15 mm, homing X and Y only (no Z, no probe, no heat), then over the middle of the bed...")
             p.send("G91")
             p.send("G1 Z15 F600")
@@ -247,17 +237,36 @@ def main() -> None:
             p.send("M400", wait_s=60)
             p.send("G28 X Y", wait_s=120, check=False)
             go(p, f"G0 X{BED_CENTER[0] - SYRINGE_OFFSET[0]:.1f} Y{BED_CENTER[1] - SYRINGE_OFFSET[1]:.1f} F3000")
+            jog(p)
+            x, y, z = position(p)
+            save_spot({"x": x, "y": y, "pipe_z": z})
+            print(f"Saved: pipe at X{x:g} Y{y:g}, tip height Z{z:g}.")
+            record = True
+        else:
+            # Nothing is homed, so X/Y/Z only mean the same place while the printer stays on and nothing else
+            # moves it. Check it is exactly where the last run left it; a restart or a move from the screen
+            # would otherwise send the head into the frame (that was the loud crash).
+            left = (spot.get("left_x"), spot.get("left_y"), spot.get("left_z"))
+            if None not in left and max(abs(cx - left[0]), abs(cy - left[1]), abs(cz - left[2])) > 0.05:
+                print(f"\nNOT piping: the printer says X{cx:g} Y{cy:g} Z{cz:g}, but the last run left it at "
+                      f"X{left[0]:g} Y{left[1]:g} Z{left[2]:g}. It was restarted or moved, so it doesn't know where "
+                      f"Z {spot['pipe_z']:g} is any more.\nFix once: with the printer's screen put the tip at the "
+                      "piping height over the spot, then run:  pipe_shape.py --save-here")
+                return
+            x, y, z = spot["x"], spot["y"], spot["pipe_z"]
+            record = True
+            print(f"\nGoing to X{x:g} Y{y:g}, piping at Z{z:g}.")
+            go(p, f"G0 Z{max(cz, z + m0.lift + 10):.2f} F600")     # up first, never drag across the work
+            go(p, f"G0 X{x:.2f} Y{y:.2f} F3000")
+            if args.adjust:
+                go(p, f"G0 Z{z:.2f} F600")
+                jog(p)
+                x, y, z = position(p)
+                save_spot({"x": x, "y": y, "pipe_z": z})
         if args.prime:
             prime(p, m0.push_sign, e_per_turn)
             p.send(f"G1 E{-m0.push_sign * m0.retract:.3f} F300")   # pull back so it doesn't drip on the way down
             print("Wipe the tip now.")
-        if not use_saved or args.adjust:
-            if use_saved:
-                go(p, f"G0 Z{z:.2f} F600")
-            jog(p)
-            x, y, z = position(p)
-            save_spot({"x": x, "y": y, "pipe_z": z})
-            print(f"Saved: pipe at X{x:g} Y{y:g}, tip height Z{z:g}. Next runs go straight there.")
         z -= m0.gap                  # the shape is piped with the tip at exactly the saved height
         m = at_spot(m0, x, y, z, args.size)
         practice, real = to_gcode(strokes, m, dry_run=True), to_gcode(strokes, m)
@@ -289,7 +298,8 @@ def main() -> None:
     finally:
         try:      # where the head is now: the next run only trusts the saved spot if it still matches
             spot = load_spot()
-            if spot:
+            if record:
+                spot = load_spot() or dict(DEFAULT_SPOT)
                 lx, ly, lz = position(p)
                 save_spot({**spot, "left_x": lx, "left_y": ly, "left_z": lz})
         except Exception:
