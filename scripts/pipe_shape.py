@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from motor_test import MICROSTEPS_PER_REV, find_port, number  # noqa: E402
 
 from pumpkinpi.printer import FROSTING_SETUP  # noqa: E402
-from pumpkinpi.shapes import SHAPES, cat, dog, heart, leaf, move, pumpkin, smiley, star  # noqa: E402
+from pumpkinpi.shapes import SHAPES, strokes_for, cat, dog, heart, leaf, move, pumpkin, smiley, star  # noqa: E402
 from pumpkinpi.toolpath import TOPPINGS, Machine, to_gcode  # noqa: E402
 
 ART = {"heart": heart, "star": star, "smiley": smiley, "cat": cat, "dog": dog, "pumpkin": pumpkin, "leaf": leaf}
@@ -78,9 +78,9 @@ def at_spot(m: Machine, x: float, y: float, z: float, size: float) -> Machine:
                    y_min=y - half, y_max=y + half, z_max=z + 60)
 
 
-def shape_strokes(name: str, size: float):
-    """The shape scaled to `size` mm wide (or tall, whichever is bigger), centered on 0,0."""
-    art = ART[name]()
+def shape_strokes(name: str, size: float, text: str = "", font: str = "cursive"):
+    """The shape (or the text, if given) scaled to `size` mm wide (or tall, whichever is bigger), centered."""
+    art = strokes_for({"shape": "text", "text": text, "font": font}) if text else ART[name]()
     xs = [x for st in art for x, _ in st]
     ys = [y for st in art for _, y in st]
     k = size / max(max(xs) - min(xs), max(ys) - min(ys))
@@ -159,6 +159,8 @@ def run(p, lines: list[str], label: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("shape", nargs="?", default="heart", choices=sorted(ART), help="default heart")
+    ap.add_argument("--text", default="", help='write words instead of a shape, e.g. --text Jeff')
+    ap.add_argument("--font", default="cursive", choices=["cursive", "print"], help="for --text (default cursive)")
     ap.add_argument("--size", type=float, default=40, help="mm across (default 40, max 90)")
     ap.add_argument("--turns", type=float, default=0.75,
                     help="pusher motor turns per second while drawing (default 0.75). Sets how much comes out.")
@@ -167,6 +169,8 @@ def main() -> None:
     ap.add_argument("--precharge", type=float, default=1.0,
                     help="seconds the pusher runs (at --turns speed) at the start point before the head moves, "
                          "so chocolate is already flowing when drawing starts (default 1)")
+    ap.add_argument("--restart", type=float, default=0.3,
+                    help="seconds of extra push at the start of every later stroke (letters), default 0.3")
     ap.add_argument("--prime", action="store_true",
                     help="before piping, push a quarter turn per Enter until it drips (new syringe, air in it)")
     ap.add_argument("--practice", action="store_true", help="trace the shape 15 mm up in the air only, no piping")
@@ -199,7 +203,9 @@ def main() -> None:
     e_turn = MICROSTEPS_PER_REV / 424.9                # E per motor turn (stock V3 SE E steps)
     e_mm = m0.e_per_mm * args.flow if args.flow is not None else args.turns * e_turn / mm_s
     m0 = replace(m0, e_per_mm=e_mm, tip_offset=0.0)
-    strokes = shape_strokes(args.shape, args.size)
+    strokes = shape_strokes(args.shape, args.size, args.text, args.font)
+    if args.text:
+        args.shape = f'"{args.text}"' 
     turns_s = mm_s * m0.e_per_mm / e_turn
     print(f"{args.size:g} mm {args.shape} in {args.topping}: drawing at {mm_s:.1f} mm/s, "
           f"pusher about {turns_s:.2f} turn/s ({turns_s * 2:.2f} mm/s), pushing {args.precharge:g} s before moving.")
@@ -289,8 +295,11 @@ def main() -> None:
         # At the start point, tip down: close the gap left by the last run, then run the pusher at drawing
         # speed for --precharge seconds so chocolate is flowing before the head moves.
         take = m.push_sign * (read_gap(m.retract) + args.precharge * args.turns * e_per_turn)
-        i = next(i for i, ln in enumerate(real) if ln.startswith("G1 E"))
-        real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F{args.turns * e_per_turn * 60 / (args.speed / 100):.0f}"   # M220 scales F
+        fe = args.turns * e_per_turn * 60 / (args.speed / 100)          # pusher at --turns speed (M220 scales F)
+        starts = [i for i, ln in enumerate(real) if ln.startswith("G1 E") and ln.endswith(" F120")]
+        for n, i in enumerate(starts):   # each stroke's start push; the later ones get a short top-up too
+            extra = take if n == 0 else m.push_sign * args.restart * args.turns * e_per_turn
+            real[i] = f"G1 E{float(real[i].split()[1][1:]) + extra:.3f} F{fe:.0f}"
         run(p, real, "Piping")
         write_gap(m.retract)          # every shape ends with one pull-back
         print("Done.")
