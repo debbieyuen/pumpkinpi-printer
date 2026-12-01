@@ -2,6 +2,7 @@
 
     python3 scripts/push.py              # push the plunger down (frosting comes out), 1 turn every 2 s
     python3 scripts/push.py --speed 1    # 1 turn per second
+    python3 scripts/push.py --down       # same as no flag: lower the pusher onto the plunger
     python3 scripts/push.py --up         # raise the pusher (to load or unload the syringe)
     python3 scripts/push.py --dry        # print the G-code only, no printer
 
@@ -28,7 +29,9 @@ LEAD_MM = 2.0           # Tr8x2: 2 mm of pusher travel per motor turn
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--speed", type=float, default=0.5, help="motor turns per second (default 0.5)")
-    ap.add_argument("--up", action="store_true", help="raise the pusher instead of pushing")
+    way = ap.add_mutually_exclusive_group()
+    way.add_argument("--up", action="store_true", help="raise the pusher instead of pushing")
+    way.add_argument("--down", action="store_true", help="lower the pusher / push (the default)")
     ap.add_argument("--port", help="serial port (default: the printer's USB id)")
     ap.add_argument("--dry", action="store_true", help="print the G-code, don't connect")
     args = ap.parse_args()
