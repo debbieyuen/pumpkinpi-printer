@@ -155,6 +155,9 @@ def main() -> None:
     ap.add_argument("--flow", type=float, default=8.0,
                     help="multiply how much is pushed per mm of line (default 8, for the thin 10 mL syringe; "
                          "1 for the 60 mL syringe)")
+    ap.add_argument("--precharge", type=float, default=1.0,
+                    help="motor turns pushed at the start point before the first line, to take up the slack "
+                         "(coupler spider, air, plunger seal) so chocolate is already flowing (default 1)")
     ap.add_argument("--prime", action="store_true",
                     help="before piping, push a quarter turn per Enter until it drips (new syringe, air in it)")
     ap.add_argument("--practice", action="store_true", help="trace the shape 15 mm up in the air only, no piping")
@@ -174,15 +177,19 @@ def main() -> None:
         sys.exit("--size must be between 5 and 90 mm")
     if not 10 <= args.speed <= 200:
         sys.exit("--speed must be 10 to 200 (percent)")
-    if not 0.1 <= args.flow <= 20:
-        sys.exit("--flow must be 0.1 to 20")
+    if not 0.1 <= args.flow <= 60:
+        sys.exit("--flow must be 0.1 to 60")
+    if not 0 <= args.precharge <= 5:
+        sys.exit("--precharge must be 0 to 5 turns")
     assert args.shape in SHAPES
 
     m0 = Machine.load(topping=args.topping)
     m0 = replace(m0, e_per_mm=m0.e_per_mm * args.flow, tip_offset=0.0)
     strokes = shape_strokes(args.shape, args.size)
-    print(f"{args.size:g} mm {args.shape} in {args.topping}: piping {m0.gap:g} mm above the surface at "
-          f"{m0.feed:g} mm/min, {m0.e_per_mm:g} E per mm (flow x{args.flow:g}), pause {m0.dwell:g} s after each line.")
+    mm_s = m0.feed * args.speed / 100 / 60
+    turns_s = mm_s * m0.e_per_mm / (MICROSTEPS_PER_REV / 424.9)
+    print(f"{args.size:g} mm {args.shape} in {args.topping}, flow x{args.flow:g}: drawing at {mm_s:.1f} mm/s, "
+          f"pusher about {turns_s:.2f} turn/s ({turns_s * 2:.2f} mm/s), {args.precharge:g} turn precharge.")
 
     if args.dry:
         m = at_spot(m0, 0.0, 0.0, 0.0, args.size)
@@ -250,7 +257,7 @@ def main() -> None:
             return
         # Close the gap between pusher and plunger left by whatever ran last (this script's pull-back, or
         # push.py's back-off), folded into the first push so the first line isn't empty.
-        take = m.push_sign * read_gap(m.retract)
+        take = m.push_sign * (read_gap(m.retract) + args.precharge * e_per_turn)
         i = next(i for i, ln in enumerate(real) if ln.startswith("G1 E"))
         real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F120"
         run(p, real, "Piping")
