@@ -219,14 +219,18 @@ def main() -> None:
             print("The printer reports 0,0,0 (just turned on), so that's not a real position. Run with --center.")
             return
         if args.save_here:
-            save_spot({"x": cx, "y": cy, "pipe_z": cz})
+            save_spot({"x": cx, "y": cy, "pipe_z": cz, "left_x": cx, "left_y": cy, "left_z": cz})
             print(f"Saved: pipe at X{cx:g} Y{cy:g}, tip height Z{cz:g}.")
             return
-        # Nothing is homed, so positions only hold while the printer stays on. Right after power-on it reports
-        # 0,0,0 wherever the head is: then the saved spot means nothing and X/Y get homed again.
-        fresh = max(abs(cx), abs(cy), abs(cz)) < 1e-6
+        # Nothing is homed, so the saved spot is only good if the printer is exactly where the last run left
+        # it. A restart (it reports 0,0,0 or some other start value), a move from the printer's screen, or a
+        # crash that skipped steps all break that, and driving to the saved X/Y then rams the frame. So the
+        # position has to match where the last run left the head, or X/Y get homed again.
+        left = (spot.get("left_x"), spot.get("left_y"), spot.get("left_z")) if spot else (None,) * 3
+        fresh = None in left or max(abs(cx - left[0]), abs(cy - left[1]), abs(cz - left[2])) > 0.05
         if spot and fresh and not args.center:
-            print("\nThe printer was restarted (it reports 0,0,0), so the saved spot can't be used. Setting it again.")
+            print(f"\nThe printer says it is at X{cx:g} Y{cy:g} Z{cz:g}, not where the last run left it. It was "
+                  "restarted or moved, so the saved spot can't be trusted. Homing X/Y and setting it again.")
         esteps = number(p.send("M92"), r"E\s*(\d+(?:\.\d+)?)") or 424.9
         e_per_turn = MICROSTEPS_PER_REV / esteps
         use_saved = bool(spot) and not fresh and not args.center
@@ -283,6 +287,13 @@ def main() -> None:
         p.send("M400", wait_s=60)
         print("Stopped and lifted 10 mm.")
     finally:
+        try:      # where the head is now: the next run only trusts the saved spot if it still matches
+            spot = load_spot()
+            if spot:
+                lx, ly, lz = position(p)
+                save_spot({**spot, "left_x": lx, "left_y": ly, "left_z": lz})
+        except Exception:
+            pass
         try:
             p.send("M302 P0", check=False)
             p.close()
