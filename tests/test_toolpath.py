@@ -72,8 +72,20 @@ def test_pause_after_each_line_and_topping_settings(tmp_path):
     assert m.dwell == 2.5 and m.retract == 1.0 and m.lift_feed == 120
     g = to_gcode([[(0, 0), (10, 0)], [(0, 5), (10, 5)]], m)
     assert g.count("G4 P2500") == 2
-    i = next(i for i, ln in enumerate(g) if ln.startswith("G1 E-"))
+    from pumpkinpi.toolpath import is_pullback
+    i = next(i for i, ln in enumerate(g) if is_pullback(ln, m))
     assert g[i + 1] == "G4 P2500" and g[i + 2].startswith("G1 Z")   # pull back, pause, then lift
     assert "G4" not in "\n".join(to_gcode([[(0, 0), (10, 0)]], m, dry_run=True))
     d = drip_test_gcode(m)
-    assert "G4" not in "\n".join(d) and d[-1] == "M400" and any(ln.startswith("G1 E-") for ln in d)
+    assert "G4" not in "\n".join(d) and d[-1] == "M400" and any(is_pullback(ln, m) for ln in d)
+
+
+@pytest.mark.parametrize("sign", [-1.0, 1.0])
+def test_push_direction_follows_push_sign(sign):
+    from pumpkinpi.toolpath import e_of, is_pullback, piped_path
+    m = Machine(push_sign=sign)
+    g = to_gcode([[(0, 0), (10, 0)]], m)
+    piping = [ln for ln in g if " X" in ln and " E" in ln]
+    assert piping and all(e_of(ln) * sign > 0 for ln in piping)          # pushes the plunger down
+    assert sum(is_pullback(ln, m) for ln in g) == 1                       # one pull-back, the other way
+    assert piped_path(g, m)["strokes"] == [[(0.0, 0.0), (10.0, 0.0)]]   # the screen preview still sees the line

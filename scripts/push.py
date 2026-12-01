@@ -25,9 +25,6 @@ CHUNK_S = 0.5           # each move lasts about half a second, so Ctrl+C stops i
 MAX_SPEED = 5.0         # turns per second (10 mm/s of pusher travel); the pancake motor loses torque above this
 BACKOFF_MM = 0.5        # plunger travel undone after a push (pusher cup holds the pad for ~1 mm)
 LEAD_MM = 2.0           # Tr8x2: 2 mm of pusher travel per motor turn
-# On this printer's wiring a positive E move raises the pusher, so pushing is negative E.
-# Set to 1 if the motor wires are ever swapped (black and white jumpers) so positive E pushes.
-PUSH_SIGN = -1
 
 
 def main() -> None:
@@ -61,7 +58,10 @@ def main() -> None:
         print(f"Note: the printer limits E to {e_max:g} mm/s, so the motor tops out at {top:.2f} turn/s. "
               f"To lift that limit: M203 E{args.speed * e_per_turn:.0f} (add M500 to keep it).")
     CHUNK_TURNS = max(0.25, args.speed * CHUNK_S)
-    sign = -PUSH_SIGN if args.up else PUSH_SIGN
+    # Which way pushes comes from machine.json (push_sign), the same setting the piping uses.
+    from pumpkinpi.toolpath import Machine
+    push_sign = Machine.load().push_sign
+    sign = -push_sign if args.up else push_sign
     chunk = sign * e_per_turn * CHUNK_TURNS
     feed = e_per_turn * args.speed * 60
     chunk_s = CHUNK_TURNS / args.speed
@@ -86,7 +86,7 @@ def main() -> None:
             time.sleep(0.3)
             p.ser.reset_input_buffer()
         if not args.up:
-            p.send(f"G1 E{-PUSH_SIGN * BACKOFF_MM / LEAD_MM * e_per_turn:.4f} F{feed:.1f}")
+            p.send(f"G1 E{-push_sign * BACKOFF_MM / LEAD_MM * e_per_turn:.4f} F{feed:.1f}")
         p.send("M400")
         print(f"Stopped after {turns:.2f} turns ({turns * LEAD_MM:.1f} mm of pusher travel, "
               f"about {time.time() - start:.0f} s).")

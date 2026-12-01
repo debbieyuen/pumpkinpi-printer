@@ -8,6 +8,8 @@ with the bed EMPTY first, then once with the pie on, never homing with food on t
   e_per_mm       E units per mm of path. Calibrate: `python -m pumpkinpi.toolpath --calibrate`
 
 The pancake motor is on the printer's E port, so E moves push the plunger.
+push_sign says which way: on this printer's wiring a NEGATIVE E move pushes (lowers the pusher), so it
+is -1. If the motor wires are ever swapped (black and white jumpers), set "push_sign": 1 in machine.json.
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ class Machine:
     retract: float = 0.6        # E pull-back after each stroke (stops drips)
     dwell: float = 0.5          # seconds to wait after the pull-back, tip still down, so the drip lands on the line
     lift_feed: float = 300.0    # mm/min lifting off the line (slow = snaps marshmallow strings)
+    push_sign: float = -1.0     # -1: negative E pushes the plunger down (this wiring); 1 if the motor wires are swapped
     tip_offset: float = 0.0     # mm: this topping's tip is longer (+, carriage stays higher) or shorter (-) than the one z_surface was measured with
     topping: str = ""
     x_min: float = 5.0
@@ -106,12 +109,12 @@ def to_gcode(strokes, m: Machine, dry_run: bool = False) -> list[str]:
         x, y = st[0]
         out += [f"G0 X{m.pie_x + x:.2f} Y{m.pie_y + y:.2f} F{m.travel:.0f}", f"G1 Z{zp:.2f} F300"]
         if not dry_run:
-            out.append(f"G1 E{m.prime:.3f} F120")
+            out.append(f"G1 E{m.push_sign * m.prime:.3f} F120")
         for (ax, ay), (bx, by) in zip(st, st[1:]):
-            e = "" if dry_run else f" E{math.hypot(bx - ax, by - ay) * m.e_per_mm:.4f}"
+            e = "" if dry_run else f" E{m.push_sign * math.hypot(bx - ax, by - ay) * m.e_per_mm:.4f}"
             out.append(f"G1 X{m.pie_x + bx:.2f} Y{m.pie_y + by:.2f}{e} F{m.feed:.0f}")
         if not dry_run:
-            out.append(f"G1 E-{m.retract:.3f} F300")
+            out.append(f"G1 E{-m.push_sign * m.retract:.3f} F300")
             if m.dwell > 0:
                 out.append(f"G4 P{round(m.dwell * 1000)}")   # pause: let the last drip land on the line
         out.append(f"G1 Z{zt:.2f} F{m.lift_feed:.0f}")
@@ -125,15 +128,29 @@ def drip_test_gcode(m: Machine, length: float = 40.0) -> list[str]:
     m2 = Machine(**{**asdict(m), "dwell": 0.0})
     lines = to_gcode([[(-length / 2, 0.0), (length / 2, 0.0)]], m2)
     # stop right after the pull-back and lift a little, so the tip stays in view of the camera
-    cut = next(i for i, ln in enumerate(lines) if ln.startswith("G1 E-"))
+    cut = next(i for i, ln in enumerate(lines) if is_pullback(ln, m))
     zp = m.z_surface + m.tip_offset + m.gap + 3
     return lines[:cut + 1] + [f"G1 Z{zp:.2f} F{m.lift_feed:.0f}", "M400"]
+
+
+def e_of(line: str) -> float:
+    """The E amount in a G0/G1 line, 0 if none."""
+    for w in line.split()[1:]:
+        if w[0] == "E":
+            return float(w[1:])
+    return 0.0
+
+
+def is_pullback(line: str, m: Machine) -> bool:
+    """A plunger-only move that pulls the plunger back up (the anti-drip retract)."""
+    w = line.split()
+    return len(w) > 1 and w[0] == "G1" and w[1][0] == "E" and e_of(line) * m.push_sign < 0
 
 
 def piped_path(lines: list[str], m: Machine) -> dict:
     """Read G-code back into what actually gets piped, so the screen shows the exact design.
 
-    Returns {"strokes": pie-centered polylines of every move that pushes the plunger (E > 0 with X/Y),
+    Returns {"strokes": pie-centered polylines of every move that pushes the plunger (E in the push direction, with X/Y),
     "mm": piped length, "seconds": rough time from feed rates}.
     """
     x = y = 0.0
@@ -152,12 +169,13 @@ def piped_path(lines: list[str], m: Machine) -> dict:
         d = math.hypot(nx - x, ny - y)
         if "F" in a and d:
             secs += d / a["F"] * 60
-        if w[0] == "G1" and a.get("E", 0) > 0 and ("X" in a or "Y" in a):
+        push = a.get("E", 0) * m.push_sign
+        if w[0] == "G1" and push > 0 and ("X" in a or "Y" in a):
             if not cur:
                 cur = [(round(x - m.pie_x, 2), round(y - m.pie_y, 2))]
             cur.append((round(nx - m.pie_x, 2), round(ny - m.pie_y, 2)))
             mm += d
-        elif cur and ("X" in a or "Y" in a or "Z" in a or a.get("E", 0) < 0):
+        elif cur and ("X" in a or "Y" in a or "Z" in a or push < 0):
             strokes.append(cur)
             cur = []
         x, y = nx, ny
@@ -186,7 +204,7 @@ def main() -> None:
     ap.add_argument("--calibrate", action="store_true", help="print a 10 E-unit plunger push to measure")
     args = ap.parse_args()
     if args.calibrate:
-        print("M302 P1\nM83\nG1 E10 F60\n; measure how far the pusher moved (mm) and how much frosting came out")
+        print(f"M302 P1\nM83\nG1 E{Machine.load().push_sign * 10:g} F60\n; measure how far the pusher moved (mm) and how much frosting came out")
         return
     from .shapes import strokes_for
     m = Machine.load()
