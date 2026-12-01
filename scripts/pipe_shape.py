@@ -11,7 +11,7 @@ and pipes with the tip at that height. To set it: move the tip with the printer'
 Or --center: home X/Y, go to the middle of the bed and set the height by keyboard. After a power cycle the
 printer reports 0,0,0 and the script does --center by itself. --adjust fine-tunes the height.
 
-Defaults: chocolate, pusher at 1 turn/s while drawing (--turns). For the 60 mL syringe: --flow 1 --topping frosting.
+Defaults: chocolate, pusher at 0.75 turn/s while drawing (--turns). For the 60 mL syringe: --flow 1 --topping frosting.
 Ctrl+C stops at once and lifts the tip. Never probes or heats; homes only X/Y, and only when it has to.
 Stop the PumpkinPi server first if it is running (sudo systemctl stop pumpkinpi).
 """
@@ -152,13 +152,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("shape", nargs="?", default="heart", choices=sorted(ART), help="default heart")
     ap.add_argument("--size", type=float, default=40, help="mm across (default 40, max 90)")
-    ap.add_argument("--turns", type=float, default=1.0,
-                    help="pusher motor turns per second while drawing (default 1). Sets how much comes out.")
+    ap.add_argument("--turns", type=float, default=0.75,
+                    help="pusher motor turns per second while drawing (default 0.75). Sets how much comes out.")
     ap.add_argument("--flow", type=float,
                     help="instead of --turns: multiply the topping's own amount per mm (1 = 60 mL syringe)")
-    ap.add_argument("--precharge", type=float, default=2.0,
+    ap.add_argument("--precharge", type=float, default=1.0,
                     help="seconds the pusher runs (at --turns speed) at the start point before the head moves, "
-                         "so chocolate is already flowing when drawing starts (default 2)")
+                         "so chocolate is already flowing when drawing starts (default 1)")
     ap.add_argument("--prime", action="store_true",
                     help="before piping, push a quarter turn per Enter until it drips (new syringe, air in it)")
     ap.add_argument("--practice", action="store_true", help="trace the shape 15 mm up in the air only, no piping")
