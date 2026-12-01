@@ -2,7 +2,7 @@
 
     python3 scripts/pipe_shape.py                        # 40 mm heart in frosting
     python3 scripts/pipe_shape.py --size 30              # smaller
-    python3 scripts/pipe_shape.py --flow 4               # 4x more per mm (thin 10 mL syringe)
+    python3 scripts/pipe_shape.py --flow 4               # 4x more per mm (thin 10 mL syringe: start at 8)
     python3 scripts/pipe_shape.py --shape star --topping chocolate
     python3 scripts/pipe_shape.py --dry                  # print the G-code only, no printer
 
@@ -11,9 +11,11 @@ How it works:
    over the middle of the bed. --here skips this and pipes wherever the tip already is.
    Then you lower the tip with the keyboard until it just touches the foil.
 2. That spot (read back with M114) is the center of the shape. It is saved in pipe_spot.json, so the next
-   run goes back to the same X/Y, and, if the printer hasn't been restarted, to 3 mm above the same height.
-3. Optional practice run 15 mm up in the air, no frosting, so you can see the path and that it fits.
-4. The real thing: lift, move to the start, lower to piping height, pipe, pull back, lift.
+   run goes straight back to it: same X/Y, same height (worked out from where the tip was left, since
+   the printer forgets Z on every connect). Say n when the surface is different (a pie, a mug).
+3. Prime: in the air, a quarter turn per Enter until chocolate drips (fills the gap, pushes out air).
+4. Optional practice run 15 mm up in the air, no frosting, so you can see the path and that it fits.
+5. The real thing: lift, move to the start, lower to piping height, pipe, pull back, lift.
 
 Uses the topping's settings (machine.json / toolpath.TOPPINGS) and push_sign, the same as the app.
 Ctrl+C stops at once and lifts the tip. Never homes, probes or heats.
@@ -48,7 +50,6 @@ JOG = {  # key: (Z mm, what it does)
 
 
 SPOT_FILE = Path(__file__).resolve().parents[1] / "pipe_spot.json"   # git-ignored: this printer's last spot
-SPOT_ABOVE = 3.0   # mm above the saved surface when reusing it; you finish with d / f
 
 
 def load_spot() -> dict:
@@ -87,6 +88,19 @@ def shape_strokes(name: str, size: float):
     return move(art, dx=-(max(xs) + min(xs)) / 2 * k, dy=-(max(ys) + min(ys)) / 2 * k, k=k)
 
 
+def prime(p, push_sign: float, e_per_turn: float) -> None:
+    """Push a quarter turn at a time, in the air, until chocolate comes out. Fills the gap to the plunger
+    and squeezes out any air, which otherwise soak up the whole design's push and nothing comes out."""
+    print("\nPRIME: hold a paper towel under the tip. Enter pushes a quarter turn; keep pressing until "
+          "chocolate drips steadily. Then type g (go). Type s to skip.")
+    while True:
+        a = input("prime> ").strip().lower()
+        if a in ("g", "s"):
+            return
+        p.send(f"G1 E{push_sign * e_per_turn / 4:.3f} F{e_per_turn * 60:.0f}")   # 1 turn/s
+        p.send("M400", wait_s=30)
+
+
 def jog(p) -> None:
     keys = "  ".join(f"[{k}] {v[1]}" for k, v in JOG.items())
     print("\nLower the tip until it JUST touches the foil, where you want the middle of the shape.\n"
@@ -121,16 +135,21 @@ def main() -> None:
     ap.add_argument("--flow", type=float, default=1.0,
                     help="multiply how much is pushed per mm of line (default 1, set for the 60 mL syringe; "
                          "about 4 for a thin 10 mL syringe)")
+    ap.add_argument("--no-prime", action="store_true", help="skip the prime-until-it-drips step")
     ap.add_argument("--takeup", type=float, default=0.5,
-                    help="mm of pusher travel pushed first, to close the gap push.py leaves when it stops "
-                         "(default 0.5, the same as push.py's back-off; 0 if you didn't just run push.py)")
+                    help="with --no-prime: mm of pusher travel pushed first, to close the gap push.py leaves "
+                         "when it stops (default 0.5)")
     ap.add_argument("--topping", default="frosting", choices=sorted(TOPPINGS), help="default frosting")
+    ap.add_argument("--speed", type=float, default=120,
+                    help="percent of the piping speeds (default 120, 8x the app's slow 15 %%)")
     ap.add_argument("--here", action="store_true", help="don't move to the middle of the bed, pipe where the tip is")
     ap.add_argument("--port", help="serial port (default: the printer's USB id)")
     ap.add_argument("--dry", action="store_true", help="print the G-code, don't connect")
     args = ap.parse_args()
     if not 5 <= args.size <= 90:
         sys.exit("--size must be between 5 and 90 mm")
+    if not 10 <= args.speed <= 200:
+        sys.exit("--speed must be 10 to 200 (percent)")
     if not 0.1 <= args.flow <= 20 or not 0 <= args.takeup <= 3:
         sys.exit("--flow must be 0.1 to 20 and --takeup 0 to 3 mm")
     assert args.shape in SHAPES
@@ -147,8 +166,7 @@ def main() -> None:
               + "\n\n; real\n" + "\n".join(to_gcode(strokes, m)))
         return
 
-    print("\nBefore you go on: syringe loaded and primed (push.py --down until a little comes out, "
-          "then wipe the tip), only flat foil on the bed, hands clear"
+    print("\nBefore you go on: syringe loaded, only flat foil on the bed, a paper towel at hand, hands clear"
           + ("." if args.here else ". The head will move to the back-left corner, then to the middle."))
     if input("Ready? [y/n] > ").strip().lower()[:1] != "y":
         sys.exit("Stopped. Nothing was sent.")
@@ -162,10 +180,13 @@ def main() -> None:
             p.send(cmd)
         p.food_mode = True          # from here on homing/probing/heating is refused
         p.send("M83")
+        p.send(f"M220 S{args.speed:g}")   # FROSTING_SETUP slows everything to 15 %; this sets the real speed
         saved = load_spot()
-        # Z is never homed, so a saved height only means something if the printer still reports the Z it had
-        # when the last run ended (a restart resets Z, so it won't match).
-        same_z = bool(saved) and abs(position(p)[2] - saved.get("end_z", 1e9)) < 0.05
+        # Z is never homed and the printer resets its Z to 0 every time a script connects. The head doesn't move
+        # between runs though, so the surface is still the same distance below where the last run left the tip.
+        surface = None
+        if saved and "end_z" in saved:
+            surface = position(p)[2] - (saved["end_z"] - saved["z"])
         if not args.here:
             print("\nLifting 15 mm, homing X and Y only, then moving the syringe into place...")
             p.send("G91")
@@ -177,14 +198,19 @@ def main() -> None:
                       (BED_CENTER[0] - SYRINGE_OFFSET[0], BED_CENTER[1] - SYRINGE_OFFSET[1]))
             p.send(f"G0 X{nx:.2f} Y{ny:.2f} F3000")
             p.send("M400", wait_s=120)
-        if same_z and input(f"\nGo straight to {SPOT_ABOVE:g} mm above last time's spot? Only if it's the same "
-                            f"flat surface. [y/n] > ").strip().lower()[:1] == "y":
-            p.send(f"G0 Z{saved['z'] + SPOT_ABOVE:.2f} F600")
+        esteps = number(p.send("M92"), r"E\s*(\d+(?:\.\d+)?)") or 424.9
+        e_per_turn = MICROSTEPS_PER_REV / esteps
+        if not args.no_prime:
+            prime(p, m0.push_sign, e_per_turn)
+            p.send(f"G1 E{-m0.push_sign * m0.retract:.3f} F300")   # pull back so it doesn't drip on the way down
+            print("Wipe the tip now.")
+        if surface is not None and input("\nSame flat surface as last time? Then the tip goes straight back to "
+                                         "the saved spot. [Y/n] > ").strip().lower()[:1] != "n":
+            p.send(f"G0 Z{surface:.2f} F600")
             p.send("M400", wait_s=60)
-            print(f"Now {SPOT_ABOVE:g} mm above it: d d d then f to touch, or Enter if you trust it as is.")
-        elif saved and not same_z:
-            print("\n(The printer was restarted since the saved spot, so its height can't be reused. "
-                  "Lower by hand this time.)")
+            print("Back at the saved spot. Press Enter to pipe, or adjust first (f = down 0.2, r = up 0.2).")
+        elif saved:
+            print("\nOK: lower by hand. The new height gets saved for next time.")
         jog(p)
         x, y, z = position(p)        # tip on the surface: this is the middle of the shape
         save_spot({"x": x, "y": y, "z": z})
@@ -199,8 +225,8 @@ def main() -> None:
                 return
         # push.py backs the plunger off when it stops; close that gap at the start point, tip down,
         # so the first line doesn't come out empty. Folded into the first prime (tip already at piping height).
-        esteps = number(p.send("M92"), r"E\s*(\d+(?:\.\d+)?)") or 424.9
-        take = m.push_sign * args.takeup / 2.0 * MICROSTEPS_PER_REV / esteps   # 2 mm of pusher travel per turn
+        # Undo the gap before the first line: the pull-back after priming, or push.py's back-off.
+        take = m.push_sign * (m.retract if not args.no_prime else args.takeup / 2.0 * e_per_turn)
         i = next(i for i, ln in enumerate(real) if ln.startswith("G1 E"))
         real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F120"
         run(p, real, "Piping")
