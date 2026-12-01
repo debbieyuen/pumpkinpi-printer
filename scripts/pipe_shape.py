@@ -2,7 +2,7 @@
 
     python3 scripts/pipe_shape.py              # 40 mm heart in chocolate, at the saved spot
     python3 scripts/pipe_shape.py star         # or: smiley, pumpkin, leaf, cat, dog
-    python3 scripts/pipe_shape.py heart --size 30 --flow 6
+    python3 scripts/pipe_shape.py heart --size 30 --turns 1.5
     python3 scripts/pipe_shape.py --practice   # trace it in the air, nothing piped
     python3 scripts/pipe_shape.py --prime      # new syringe: push until it drips first
 
@@ -11,7 +11,7 @@ and pipes with the tip at that height. To set it: move the tip with the printer'
 Or --center: home X/Y, go to the middle of the bed and set the height by keyboard. After a power cycle the
 printer reports 0,0,0 and the script does --center by itself. --adjust fine-tunes the height.
 
-Defaults are for the thin syringe with chocolate (--flow 8). For the 60 mL syringe: --flow 1 --topping frosting.
+Defaults: chocolate, pusher at 1 turn/s while drawing (--turns). For the 60 mL syringe: --flow 1 --topping frosting.
 Ctrl+C stops at once and lifts the tip. Never probes or heats; homes only X/Y, and only when it has to.
 Stop the PumpkinPi server first if it is running (sudo systemctl stop pumpkinpi).
 """
@@ -152,9 +152,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("shape", nargs="?", default="heart", choices=sorted(ART), help="default heart")
     ap.add_argument("--size", type=float, default=40, help="mm across (default 40, max 90)")
-    ap.add_argument("--flow", type=float, default=8.0,
-                    help="multiply how much is pushed per mm of line (default 8, for the thin 10 mL syringe; "
-                         "1 for the 60 mL syringe)")
+    ap.add_argument("--turns", type=float, default=1.0,
+                    help="pusher motor turns per second while drawing (default 1). Sets how much comes out.")
+    ap.add_argument("--flow", type=float,
+                    help="instead of --turns: multiply the topping's own amount per mm (1 = 60 mL syringe)")
     ap.add_argument("--precharge", type=float, default=1.0,
                     help="motor turns pushed at the start point before the first line, to take up the slack "
                          "(coupler spider, air, plunger seal) so chocolate is already flowing (default 1)")
@@ -177,18 +178,22 @@ def main() -> None:
         sys.exit("--size must be between 5 and 90 mm")
     if not 10 <= args.speed <= 200:
         sys.exit("--speed must be 10 to 200 (percent)")
-    if not 0.1 <= args.flow <= 60:
+    if args.flow is not None and not 0.1 <= args.flow <= 60:
         sys.exit("--flow must be 0.1 to 60")
+    if not 0.05 <= args.turns <= 3:
+        sys.exit("--turns must be 0.05 to 3 turns per second")
     if not 0 <= args.precharge <= 5:
         sys.exit("--precharge must be 0 to 5 turns")
     assert args.shape in SHAPES
 
     m0 = Machine.load(topping=args.topping)
-    m0 = replace(m0, e_per_mm=m0.e_per_mm * args.flow, tip_offset=0.0)
+    mm_s = m0.feed * args.speed / 100 / 60            # drawing speed, mm of line per second
+    e_turn = MICROSTEPS_PER_REV / 424.9                # E per motor turn (stock V3 SE E steps)
+    e_mm = m0.e_per_mm * args.flow if args.flow is not None else args.turns * e_turn / mm_s
+    m0 = replace(m0, e_per_mm=e_mm, tip_offset=0.0)
     strokes = shape_strokes(args.shape, args.size)
-    mm_s = m0.feed * args.speed / 100 / 60
-    turns_s = mm_s * m0.e_per_mm / (MICROSTEPS_PER_REV / 424.9)
-    print(f"{args.size:g} mm {args.shape} in {args.topping}, flow x{args.flow:g}: drawing at {mm_s:.1f} mm/s, "
+    turns_s = mm_s * m0.e_per_mm / e_turn
+    print(f"{args.size:g} mm {args.shape} in {args.topping}: drawing at {mm_s:.1f} mm/s, "
           f"pusher about {turns_s:.2f} turn/s ({turns_s * 2:.2f} mm/s), {args.precharge:g} turn precharge.")
 
     if args.dry:
