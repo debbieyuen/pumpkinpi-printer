@@ -128,16 +128,21 @@ def go(p, cmd: str) -> None:
 def jog(p) -> None:
     keys = "  ".join(f"[{k}] {v[1]}" for k, v in JOG.items())
     print("\nMove the tip to the height it should pipe at: about 1 mm above the foil (a coin's thickness).")
-    print(f"  {keys}\n  [Enter] that's the height, go on")
+    print(f"  {keys}\n  or a number in mm: -15 = down 15, 2.5 = up 2.5\n  [Enter] that's the height, go on")
     while True:
         a = input("> ").strip()
         if not a:
             return
-        if a not in JOG:
-            print("  Use one of: " + " ".join(JOG))
+        try:
+            dz = JOG[a][0] if a in JOG else float(a)
+        except ValueError:
+            print("  Use one of: " + " ".join(JOG) + ", or a number like -15")
+            continue
+        if abs(dz) > 50:
+            print("  At most 50 mm at a time.")
             continue
         p.send("G91")
-        p.send(f"G1 Z{JOG[a][0]:g} F300")
+        p.send(f"G1 Z{dz:g} F600")
         p.send("G90")
         p.send("M400", wait_s=30)
 
