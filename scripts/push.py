@@ -21,22 +21,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from motor_test import MICROSTEPS_PER_REV, Dry, find_port, number  # noqa: E402
 
-CHUNK_TURNS = 0.25      # small moves so the printer never has much queued: it stops within ~1/4 turn
+CHUNK_S = 0.5           # each move lasts about half a second, so Ctrl+C stops it within ~1 s
+MAX_SPEED = 5.0         # turns per second (10 mm/s of pusher travel); the pancake motor loses torque above this
 BACKOFF_MM = 0.5        # plunger travel undone after a push (pusher cup holds the pad for ~1 mm)
 LEAD_MM = 2.0           # Tr8x2: 2 mm of pusher travel per motor turn
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--speed", type=float, default=0.5, help="motor turns per second (default 0.5)")
+    ap.add_argument("--speed", type=float, default=0.5, help="motor turns per second, 0.05 to 5 (default 0.5)")
     way = ap.add_mutually_exclusive_group()
     way.add_argument("--up", action="store_true", help="raise the pusher instead of pushing")
     way.add_argument("--down", action="store_true", help="lower the pusher / push (the default)")
     ap.add_argument("--port", help="serial port (default: the printer's USB id)")
     ap.add_argument("--dry", action="store_true", help="print the G-code, don't connect")
     args = ap.parse_args()
-    if not 0.05 <= args.speed <= 2:
-        sys.exit("--speed must be between 0.05 and 2 turns per second")
+    if not 0.05 <= args.speed <= MAX_SPEED:
+        sys.exit(f"--speed must be between 0.05 and {MAX_SPEED:g} turns per second")
 
     if args.dry:
         p = Dry()
@@ -50,6 +51,13 @@ def main() -> None:
     if not esteps:
         sys.exit("Couldn't read E steps/mm from the printer (M92).")
     e_per_turn = MICROSTEPS_PER_REV / esteps
+    # The firmware caps E speed (M203). Above it the printer silently runs slower, so say so.
+    e_max = number(p.send("M203"), r"E\s*(\d+(?:\.\d+)?)")
+    if e_max and args.speed * e_per_turn > e_max:
+        top = e_max / e_per_turn
+        print(f"Note: the printer limits E to {e_max:g} mm/s, so the motor tops out at {top:.2f} turn/s. "
+              f"To lift that limit: M203 E{args.speed * e_per_turn:.0f} (add M500 to keep it).")
+    CHUNK_TURNS = max(0.25, args.speed * CHUNK_S)
     sign = -1 if args.up else 1
     chunk = sign * e_per_turn * CHUNK_TURNS
     feed = e_per_turn * args.speed * 60
