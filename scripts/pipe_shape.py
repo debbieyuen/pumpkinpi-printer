@@ -7,12 +7,11 @@
     python3 scripts/pipe_shape.py --dry                  # print the G-code only, no printer
 
 How it works:
-1. The tip goes up 15 mm, X and Y home (no Z homing, no probe, no heat), and the syringe tip moves
-   over the middle of the bed. --here skips this and pipes wherever the tip already is.
-   Then you lower the tip with the keyboard until it just touches the foil.
-2. That spot (read back with M114) is the center of the shape. It is saved in pipe_spot.json, so the next
-   run goes straight back to it: same X/Y, same height (worked out from where the tip was left, since
-   the printer forgets Z on every connect). Use --adjust for a different surface (a pie, a mug).
+1. First run (or --center): the tip goes up 15 mm, X and Y home (no Z, no probe, no heat), the syringe
+   moves over the middle of the bed, and you lower the tip with the keyboard until it touches the foil.
+   Later runs: no homing; the tip goes straight back to that spot.
+2. The spot is saved in pipe_spot.json, measured from where each run leaves the tip (the printer forgets
+   its position on every connect, but the head stays put). Use --adjust for a different surface.
 3. Prime: in the air, a quarter turn per Enter until chocolate drips (fills the gap, pushes out air).
 4. Optional practice run 15 mm up in the air, no frosting, so you can see the path and that it fits.
 5. The real thing: lift, move to the start, lower to piping height, pipe, pull back, lift.
@@ -101,6 +100,13 @@ def prime(p, push_sign: float, e_per_turn: float) -> None:
         p.send("M400", wait_s=30)
 
 
+def go(p, cmd: str) -> None:
+    """Send a move and wait for it; stop clearly if the firmware refuses moves before homing."""
+    out = p.send(cmd) + p.send("M400", wait_s=120)
+    if any("home" in ln.lower() and "first" in ln.lower() for ln in out):
+        raise RuntimeError(f"The printer refused {cmd!r} until it is homed. Run once with --center.")
+
+
 def jog(p) -> None:
     keys = "  ".join(f"[{k}] {v[1]}" for k, v in JOG.items())
     print("\nLower the tip until it JUST touches the foil, where you want the middle of the shape.\n"
@@ -142,6 +148,8 @@ def main() -> None:
     ap.add_argument("--topping", default="frosting", choices=sorted(TOPPINGS), help="default frosting")
     ap.add_argument("--speed", type=float, default=120,
                     help="percent of the piping speeds (default 120, 8x the app's slow 15 %%)")
+    ap.add_argument("--center", action="store_true",
+                    help="home X/Y and start over the middle of the bed (first run, or after moving things)")
     ap.add_argument("--adjust", action="store_true",
                     help="lower the tip by hand and save a new spot (a new surface: a pie, a mug, new foil)")
     ap.add_argument("--here", action="store_true", help="don't move to the middle of the bed, pipe where the tip is")
@@ -169,7 +177,8 @@ def main() -> None:
         return
 
     print("\nBefore you go on: syringe loaded, only flat foil on the bed, a paper towel at hand, hands clear"
-          + ("." if args.here else ". The head will move to the back-left corner, then to the middle."))
+          + ("." if args.here or (load_spot().get("end_x") is not None and not args.center)
+             else ". The head will home X/Y (back-left corner), then go to the middle."))
     if input("Ready? [y/n] > ").strip().lower()[:1] != "y":
         sys.exit("Stopped. Nothing was sent.")
 
@@ -184,35 +193,38 @@ def main() -> None:
         p.send("M83")
         p.send(f"M220 S{args.speed:g}")   # FROSTING_SETUP slows everything to 15 %; this sets the real speed
         saved = load_spot()
-        # Z is never homed and the printer resets its Z to 0 every time a script connects. The head doesn't move
-        # between runs though, so the surface is still the same distance below where the last run left the tip.
-        surface = None
-        if saved and "end_z" in saved:
-            surface = position(p)[2] - (saved["end_z"] - saved["z"])
-        if not args.here:
-            print("\nLifting 15 mm, homing X and Y only, then moving the syringe into place...")
+        # Nothing is homed between runs and the printer resets its position to 0 every time a script connects.
+        # The head doesn't move between runs, though, so the saved spot is still the same distance from where
+        # the last run left the tip. (Homing X/Y would also reset Z, which is why it came back too high.)
+        known = bool(saved) and all(k in saved for k in ("end_x", "end_y", "end_z"))
+        target = None
+        if known and not args.center:
+            cx, cy, cz = position(p)
+            target = (cx + saved["x"] - saved["end_x"], cy + saved["y"] - saved["end_y"],
+                      cz + saved["z"] - saved["end_z"])
+            print("\nMoving over the saved spot (no homing)...")
+            go(p, f"G0 X{target[0]:.2f} Y{target[1]:.2f} F3000")   # the tip is still high from the last run
+        elif not args.here:
+            print("\nLifting 15 mm, homing X and Y only, then moving the syringe over the middle of the bed...")
             p.send("G91")
             p.send("G1 Z15 F600")
             p.send("G90")
             p.send("M400", wait_s=60)
             p.send("G28 X Y", wait_s=120, check=False)   # X/Y endstops only: no Z, no probe, no heat
-            nx, ny = ((saved["x"], saved["y"]) if saved else
-                      (BED_CENTER[0] - SYRINGE_OFFSET[0], BED_CENTER[1] - SYRINGE_OFFSET[1]))
-            p.send(f"G0 X{nx:.2f} Y{ny:.2f} F3000")
-            p.send("M400", wait_s=120)
+            go(p, f"G0 X{BED_CENTER[0] - SYRINGE_OFFSET[0]:.1f} Y{BED_CENTER[1] - SYRINGE_OFFSET[1]:.1f} F3000")
         esteps = number(p.send("M92"), r"E\s*(\d+(?:\.\d+)?)") or 424.9
         e_per_turn = MICROSTEPS_PER_REV / esteps
         if not args.no_prime:
             prime(p, m0.push_sign, e_per_turn)
             p.send(f"G1 E{-m0.push_sign * m0.retract:.3f} F300")   # pull back so it doesn't drip on the way down
             print("Wipe the tip now.")
-        if surface is not None and not args.adjust:
-            print("\nGoing back to the saved spot on the foil (use --adjust to set a new one).")
-            p.send(f"G0 Z{surface:.2f} F600")
-            p.send("M400", wait_s=60)
+        if target and not args.adjust:
+            print("Going down to the saved spot on the foil (--adjust to set a new one).")
+            go(p, f"G0 Z{target[2]:.2f} F600")
         else:
-            if saved:
-                print("\nSetting a new spot. It gets saved for next time.")
+            if target:
+                go(p, f"G0 Z{target[2] + 3:.2f} F600")
+                print("\n3 mm above the saved spot: lower to touch, it gets saved for next time.")
             jog(p)
         x, y, z = position(p)        # tip on the surface: this is the middle of the shape
         save_spot({"x": x, "y": y, "z": z})
@@ -247,8 +259,9 @@ def main() -> None:
     finally:
         try:
             spot = load_spot()
-            if spot:                 # remember the Z the printer ended at, to know next time if it restarted
-                save_spot({**spot, "end_z": position(p)[2]})
+            if spot:                 # where the tip was left: next run's spot is measured from here
+                ex, ey, ez = position(p)
+                save_spot({**spot, "end_x": ex, "end_y": ey, "end_z": ez})
         except Exception:
             pass
         try:
