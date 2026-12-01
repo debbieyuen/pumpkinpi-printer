@@ -12,7 +12,7 @@ How it works:
    Then you lower the tip with the keyboard until it just touches the foil.
 2. That spot (read back with M114) is the center of the shape. It is saved in pipe_spot.json, so the next
    run goes straight back to it: same X/Y, same height (worked out from where the tip was left, since
-   the printer forgets Z on every connect). Say n when the surface is different (a pie, a mug).
+   the printer forgets Z on every connect). Use --adjust for a different surface (a pie, a mug).
 3. Prime: in the air, a quarter turn per Enter until chocolate drips (fills the gap, pushes out air).
 4. Optional practice run 15 mm up in the air, no frosting, so you can see the path and that it fits.
 5. The real thing: lift, move to the start, lower to piping height, pipe, pull back, lift.
@@ -142,6 +142,8 @@ def main() -> None:
     ap.add_argument("--topping", default="frosting", choices=sorted(TOPPINGS), help="default frosting")
     ap.add_argument("--speed", type=float, default=120,
                     help="percent of the piping speeds (default 120, 8x the app's slow 15 %%)")
+    ap.add_argument("--adjust", action="store_true",
+                    help="lower the tip by hand and save a new spot (a new surface: a pie, a mug, new foil)")
     ap.add_argument("--here", action="store_true", help="don't move to the middle of the bed, pipe where the tip is")
     ap.add_argument("--port", help="serial port (default: the printer's USB id)")
     ap.add_argument("--dry", action="store_true", help="print the G-code, don't connect")
@@ -204,14 +206,14 @@ def main() -> None:
             prime(p, m0.push_sign, e_per_turn)
             p.send(f"G1 E{-m0.push_sign * m0.retract:.3f} F300")   # pull back so it doesn't drip on the way down
             print("Wipe the tip now.")
-        if surface is not None and input("\nSame flat surface as last time? Then the tip goes straight back to "
-                                         "the saved spot. [Y/n] > ").strip().lower()[:1] != "n":
+        if surface is not None and not args.adjust:
+            print("\nGoing back to the saved spot on the foil (use --adjust to set a new one).")
             p.send(f"G0 Z{surface:.2f} F600")
             p.send("M400", wait_s=60)
-            print("Back at the saved spot. Press Enter to pipe, or adjust first (f = down 0.2, r = up 0.2).")
-        elif saved:
-            print("\nOK: lower by hand. The new height gets saved for next time.")
-        jog(p)
+        else:
+            if saved:
+                print("\nSetting a new spot. It gets saved for next time.")
+            jog(p)
         x, y, z = position(p)        # tip on the surface: this is the middle of the shape
         save_spot({"x": x, "y": y, "z": z})
         m = at_spot(m0, x, y, z, args.size)
