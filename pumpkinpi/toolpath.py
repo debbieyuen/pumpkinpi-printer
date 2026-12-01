@@ -103,13 +103,15 @@ def to_gcode(strokes, m: Machine, dry_run: bool = False) -> list[str]:
     z0 = m.z_surface + m.tip_offset + (15.0 if dry_run else 0.0)
     zp, zt = z0 + m.gap, z0 + m.lift
     out = ["G90", "M83", f"G0 Z{zt:.2f} F600"]
+    pulled = 0.0   # the last line's pull-back, pushed back in before the next line so the plunger doesn't walk up
     for st in strokes:
         if len(st) < 2:
             continue
         x, y = st[0]
         out += [f"G0 X{m.pie_x + x:.2f} Y{m.pie_y + y:.2f} F{m.travel:.0f}", f"G1 Z{zp:.2f} F300"]
         if not dry_run:
-            out.append(f"G1 E{m.push_sign * m.prime:.3f} F120")
+            out.append(f"G1 E{m.push_sign * (m.prime + pulled):.3f} F120")
+            pulled = m.retract
         for (ax, ay), (bx, by) in zip(st, st[1:]):
             e = "" if dry_run else f" E{m.push_sign * math.hypot(bx - ax, by - ay) * m.e_per_mm:.4f}"
             out.append(f"G1 X{m.pie_x + bx:.2f} Y{m.pie_y + by:.2f}{e} F{m.feed:.0f}")
