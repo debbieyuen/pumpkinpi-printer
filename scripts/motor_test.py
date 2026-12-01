@@ -58,6 +58,20 @@ class Dry:
 
 
 def find_port() -> str:
+    """PRINTER_PORT (environment or .env), else the printer's CH340 USB chip by id, else the first USB serial device.
+    The by-id name matters on the Pi: the printer showed up as /dev/ttyUSB1, not ttyUSB0."""
+    import glob
+    import os
+    port = os.environ.get("PRINTER_PORT")
+    env = Path(__file__).resolve().parents[1] / ".env"
+    if not port and env.exists():
+        m = re.search(r"^\s*PRINTER_PORT\s*=\s*(\S+)", env.read_text(), re.M)
+        port = m.group(1).strip("'\"") if m else None
+    if port:
+        return port
+    ch340 = sorted(glob.glob("/dev/serial/by-id/usb-1a86*"))
+    if ch340:
+        return ch340[0]
     from serial.tools import list_ports
     for p in list_ports.comports():
         if p.device.startswith(("/dev/ttyUSB", "/dev/ttyACM", "/dev/cu.usbserial", "/dev/cu.usbmodem", "/dev/cu.wchusbserial")):
