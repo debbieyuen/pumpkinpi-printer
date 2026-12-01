@@ -231,3 +231,4 @@ machine.json
 gcode/
 camera_cal.json
 cards.json
+pipe_spot.json

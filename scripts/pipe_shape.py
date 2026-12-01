@@ -10,7 +10,8 @@ How it works:
 1. The tip goes up 15 mm, X and Y home (no Z homing, no probe, no heat), and the syringe tip moves
    over the middle of the bed. --here skips this and pipes wherever the tip already is.
    Then you lower the tip with the keyboard until it just touches the foil.
-2. That spot becomes the center (G92 X0 Y0 Z0), so nothing depends on homing or machine.json.
+2. That spot (read back with M114) is the center of the shape. It is saved in pipe_spot.json, so the next
+   run goes back to the same X/Y, and, if the printer hasn't been restarted, to 3 mm above the same height.
 3. Optional practice run 15 mm up in the air, no frosting, so you can see the path and that it fits.
 4. The real thing: lift, move to the start, lower to piping height, pipe, pull back, lift.
 
@@ -21,6 +22,8 @@ Stop the PumpkinPi server first if it is running (sudo systemctl stop pumpkinpi)
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 import time
 from dataclasses import replace
@@ -42,6 +45,37 @@ JOG = {  # key: (Z mm, what it does)
     "D": (-5, "down 5 mm"), "d": (-1, "down 1 mm"), "f": (-0.2, "down 0.2 mm (fine)"),
     "r": (0.2, "up 0.2 mm"), "u": (1, "up 1 mm"), "U": (5, "up 5 mm"),
 }
+
+
+SPOT_FILE = Path(__file__).resolve().parents[1] / "pipe_spot.json"   # git-ignored: this printer's last spot
+SPOT_ABOVE = 3.0   # mm above the saved surface when reusing it; you finish with d / f
+
+
+def load_spot() -> dict:
+    try:
+        return json.loads(SPOT_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_spot(spot: dict) -> None:
+    SPOT_FILE.write_text(json.dumps({k: round(v, 3) for k, v in spot.items()}, indent=2) + "\n")
+
+
+def position(p) -> tuple[float, float, float]:
+    """Where the printer thinks the nozzle is (M114)."""
+    for ln in p.send("M114"):
+        m = re.search(r"X:\s*(-?[\d.]+)\s+Y:\s*(-?[\d.]+)\s+Z:\s*(-?[\d.]+)", ln)
+        if m:
+            return float(m.group(1)), float(m.group(2)), float(m.group(3))
+    raise RuntimeError("The printer didn't report its position (M114).")
+
+
+def at_spot(m: Machine, x: float, y: float, z: float, size: float) -> Machine:
+    """Center the shape on x, y with the surface at z; bounds = the shape's own area, at most 60 mm up."""
+    half = size / 2 + 1
+    return replace(m, pie_x=x, pie_y=y, z_surface=z, x_min=x - half, x_max=x + half,
+                   y_min=y - half, y_max=y + half, z_max=z + 60)
 
 
 def shape_strokes(name: str, size: float):
@@ -101,19 +135,16 @@ def main() -> None:
         sys.exit("--flow must be 0.1 to 20 and --takeup 0 to 3 mm")
     assert args.shape in SHAPES
 
-    # The touch point is 0,0,0, so the bounds are just "stay within the shape's area and below 60 mm up".
-    half = args.size / 2 + 1
     m0 = Machine.load(topping=args.topping)
-    m = replace(m0, e_per_mm=m0.e_per_mm * args.flow, pie_x=0.0, pie_y=0.0, z_surface=0.0, tip_offset=0.0,
-                x_min=-half, x_max=half, y_min=-half, y_max=half, z_max=60.0)
+    m0 = replace(m0, e_per_mm=m0.e_per_mm * args.flow, tip_offset=0.0)
     strokes = shape_strokes(args.shape, args.size)
-    practice = to_gcode(strokes, m, dry_run=True)
-    real = to_gcode(strokes, m)
-    print(f"{args.size:g} mm {args.shape} in {args.topping}: piping {m.gap:g} mm above the surface at "
-          f"{m.feed:g} mm/min, {m.e_per_mm:g} E per mm (flow x{args.flow:g}), pause {m.dwell:g} s after each line.")
+    print(f"{args.size:g} mm {args.shape} in {args.topping}: piping {m0.gap:g} mm above the surface at "
+          f"{m0.feed:g} mm/min, {m0.e_per_mm:g} E per mm (flow x{args.flow:g}), pause {m0.dwell:g} s after each line.")
 
     if args.dry:
-        print("\n; practice (in the air)\n" + "\n".join(practice) + "\n\n; real\n" + "\n".join(real))
+        m = at_spot(m0, 0.0, 0.0, 0.0, args.size)
+        print("\n; practice (in the air)\n" + "\n".join(to_gcode(strokes, m, dry_run=True))
+              + "\n\n; real\n" + "\n".join(to_gcode(strokes, m)))
         return
 
     print("\nBefore you go on: syringe loaded and primed (push.py --down until a little comes out, "
@@ -125,26 +156,43 @@ def main() -> None:
     from pumpkinpi.printer import Printer
     p = Printer(port=args.port or find_port())
     print(f"Connected on {p.port}")
+    m = m0
     try:
         for cmd in FROSTING_SETUP:
             p.send(cmd)
         p.food_mode = True          # from here on homing/probing/heating is refused
         p.send("M83")
+        saved = load_spot()
+        # Z is never homed, so a saved height only means something if the printer still reports the Z it had
+        # when the last run ended (a restart resets Z, so it won't match).
+        same_z = bool(saved) and abs(position(p)[2] - saved.get("end_z", 1e9)) < 0.05
         if not args.here:
-            nx, ny = BED_CENTER[0] - SYRINGE_OFFSET[0], BED_CENTER[1] - SYRINGE_OFFSET[1]
-            print("\nLifting 15 mm, homing X and Y only, then moving the syringe over the middle of the bed...")
+            print("\nLifting 15 mm, homing X and Y only, then moving the syringe into place...")
             p.send("G91")
             p.send("G1 Z15 F600")
             p.send("G90")
             p.send("M400", wait_s=60)
             p.send("G28 X Y", wait_s=120, check=False)   # X/Y endstops only: no Z, no probe, no heat
-            p.send(f"G0 X{nx:.1f} Y{ny:.1f} F3000")
+            nx, ny = ((saved["x"], saved["y"]) if saved else
+                      (BED_CENTER[0] - SYRINGE_OFFSET[0], BED_CENTER[1] - SYRINGE_OFFSET[1]))
+            p.send(f"G0 X{nx:.2f} Y{ny:.2f} F3000")
             p.send("M400", wait_s=120)
+        if same_z and input(f"\nGo straight to {SPOT_ABOVE:g} mm above last time's spot? Only if it's the same "
+                            f"flat surface. [y/n] > ").strip().lower()[:1] == "y":
+            p.send(f"G0 Z{saved['z'] + SPOT_ABOVE:.2f} F600")
+            p.send("M400", wait_s=60)
+            print(f"Now {SPOT_ABOVE:g} mm above it: d d d then f to touch, or Enter if you trust it as is.")
+        elif saved and not same_z:
+            print("\n(The printer was restarted since the saved spot, so its height can't be reused. "
+                  "Lower by hand this time.)")
         jog(p)
-        p.send("G92 X0 Y0 Z0")      # this spot is the center of the shape, tip on the surface
+        x, y, z = position(p)        # tip on the surface: this is the middle of the shape
+        save_spot({"x": x, "y": y, "z": z})
+        m = at_spot(m0, x, y, z, args.size)
+        practice, real = to_gcode(strokes, m, dry_run=True), to_gcode(strokes, m)
         if input("\nPractice run 15 mm up in the air first (no frosting)? [y/n] > ").strip().lower()[:1] == "y":
             run(p, practice, "Practice")
-            p.send(f"G0 Z{m.lift:g} F600")
+            p.send(f"G0 Z{z + m.lift:.2f} F600")
             p.send("M400", wait_s=60)
             if input("Pipe it for real now? [y/n] > ").strip().lower()[:1] != "y":
                 print("OK, not piping.")
@@ -156,7 +204,7 @@ def main() -> None:
         i = next(i for i, ln in enumerate(real) if ln.startswith("G1 E"))
         real[i] = f"G1 E{float(real[i].split()[1][1:]) + take:.3f} F120"
         run(p, real, "Piping")
-        print("Finished. The tip is 28 mm above the surface.")
+        print("Finished. The tip is 28 mm above the surface. Next run starts from the same spot.")
     except KeyboardInterrupt:
         print("\nStopping.")
         p.ser.write(b"M410\n")      # quick stop: drops whatever is still queued
@@ -169,6 +217,12 @@ def main() -> None:
         p.send("M400", wait_s=60)
         print("Stopped and lifted 10 mm.")
     finally:
+        try:
+            spot = load_spot()
+            if spot:                 # remember the Z the printer ended at, to know next time if it restarted
+                save_spot({**spot, "end_z": position(p)[2]})
+        except Exception:
+            pass
         try:
             p.send("M302 P0", check=False)
             p.close()
