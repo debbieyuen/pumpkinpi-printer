@@ -86,6 +86,11 @@ def main() -> None:
             time.sleep(0.3)
             p.ser.reset_input_buffer()
         if not args.up:
+            try:   # tell pipe_shape.py how far the pusher now sits off the plunger
+                (Path(__file__).resolve().parents[1] / "pusher_gap.json").write_text(
+                    '{"e": %.4f}\n' % (BACKOFF_MM / LEAD_MM * e_per_turn))
+            except OSError:
+                pass
             p.send(f"G1 E{-push_sign * BACKOFF_MM / LEAD_MM * e_per_turn:.4f} F{feed:.1f}")
         p.send("M400")
         print(f"Stopped after {turns:.2f} turns ({turns * LEAD_MM:.1f} mm of pusher travel, "
