@@ -261,8 +261,8 @@ def main() -> None:
             if None not in left and max(abs(cx - left[0]), abs(cy - left[1]), abs(cz - left[2])) > 0.05:
                 print(f"\nNOT piping: the printer says X{cx:g} Y{cy:g} Z{cz:g}, but the last run left it at "
                       f"X{left[0]:g} Y{left[1]:g} Z{left[2]:g}. It was moved (screen or hand), so it doesn't know "
-                      f"where Z {spot['pipe_z']:g} is any more.\nFix once: with the printer's screen put the tip at the "
-                      "piping height over the spot, then run:  pipe_shape.py --save-here")
+                      f"where Z {spot['pipe_z']:g} is any more.\nFix (once): run  pipe_shape.py --center  "
+                      "(homes X/Y, then lower the tip to 1 mm above the foil, e.g. type -30, then d / f, Enter).")
                 return
             x, y, z = spot["x"], spot["y"], spot["pipe_z"]
             record = True
